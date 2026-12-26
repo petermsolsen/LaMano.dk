@@ -1,0 +1,6 @@
+# The site's own .htaccess sends every /api address to index.php.
+# These rules are the second lock on the private files.
+Options -Indexes
+<FilesMatch "^(config.*\.php|\.deploy.*)$">
+  Require all denied
+</FilesMatch>

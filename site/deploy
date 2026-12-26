@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Deploys LaMano.dk: files and database. See ./site/deploy --help
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")"
+
+if ! command -v node >/dev/null || ! node -e 'const [a, b] = process.versions.node.split("."); process.exit(a > 22 || (a == 22 && b >= 12) ? 0 : 1)'; then
+  echo "Node.js 22.12 or newer is needed: https://nodejs.org" >&2
+  exit 1
+fi
+if [ ! -d node_modules ] || [ package-lock.json -nt node_modules/.package-lock.json ]; then
+  echo "Installing packages…"
+  npm ci --no-audit --no-fund
+  touch node_modules/.package-lock.json
+fi
+exec node_modules/.bin/tsx scripts/deploy.ts "$@"
