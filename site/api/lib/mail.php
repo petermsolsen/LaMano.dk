@@ -30,10 +30,10 @@ function send_waiting_mail(): void
     }
 }
 
-function smtp_send(string $to, string $subject, string $body): void
+/** Opens an encrypted, logged-in connection. Returns the socket and a function that sends one line. */
+function smtp_login(): array
 {
     $c = config('smtp');
-    $from = (string) config('mail_from');
     $socket = stream_socket_client("tcp://{$c['host']}:{$c['port']}", $number, $error, 15);
     if ($socket === false) {
         throw new RuntimeException("SMTP connection failed: $error");
@@ -68,6 +68,18 @@ function smtp_send(string $to, string $subject, string $body): void
         $say('AUTH LOGIN', 334);
         $say(base64_encode($c['user']), 334);
         $say(base64_encode($c['password']), 235);
+    } catch (Throwable $e) {
+        fclose($socket);
+        throw $e;
+    }
+    return [$socket, $say];
+}
+
+function smtp_send(string $to, string $subject, string $body): void
+{
+    $from = (string) config('mail_from');
+    [$socket, $say] = smtp_login();
+    try {
         $say("MAIL FROM:<$from>", 250);
         $say("RCPT TO:<$to>", 250);
         $say('DATA', 354);

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Deploys LaMano.dk: files and database. See ./deploy --help
+# Deploys LaMano.dk: files and database. See ./site/deploy --help
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 

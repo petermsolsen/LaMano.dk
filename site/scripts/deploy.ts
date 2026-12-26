@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { appendFileSync, copyFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, copyFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -10,15 +10,17 @@ import { parseArgs, parseEnv } from 'node:util';
 import { gunzipSync } from 'node:zlib';
 import { Client } from 'basic-ftp';
 
-const HELP = `Usage: ./deploy [command] [options]
+const HELP = `Usage: ./site/deploy [command] [options]
 
-  ./deploy                 build, back up the database, upload changed files, update the database, check the site
-  ./deploy --dry-run       show what would happen, change nothing
-  ./deploy --files-only    leave the database alone
-  ./deploy --db-only       only run new database migrations
-  ./deploy --yes           do not ask before taking over a folder that already has files
-  ./deploy backup          only download a database backup
-  ./deploy admin EMAIL     create an admin login, or give it a new password
+  ./site/deploy setup           ask for the Simply.com logins, save them and test them
+  ./site/deploy check           test the logins, PHP, MySQL and mail on the server, change nothing
+  ./site/deploy                 build, back up the database, upload changed files, update the database, check the site
+  ./site/deploy --dry-run       show what would happen, change nothing
+  ./site/deploy --files-only    leave the database alone
+  ./site/deploy --db-only       only run new database migrations
+  ./site/deploy --yes           do not ask before taking over a folder that already has files
+  ./site/deploy backup          only download a database backup
+  ./site/deploy admin EMAIL     create an admin login, or give it a new password
 
 Settings are in .env.deploy. Backups are saved in ~/LaMano-backups.`;
 
@@ -50,13 +52,10 @@ const stamp = () => new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
 // ---------- Settings ----------
 
 function readSettings() {
-  if (!existsSync(ENV_FILE)) {
-    copyFileSync(`${ENV_FILE}.example`, ENV_FILE);
-    throw new DeployError('Created site/.env.deploy. Fill it in and run ./deploy again.');
-  }
+  if (!existsSync(ENV_FILE)) throw new DeployError('Run ./site/deploy setup first. It asks for the Simply.com logins.');
   let env = parseEnv(readFileSync(ENV_FILE, 'utf8'));
   if (!env.DEPLOY_TOKEN) {
-    appendFileSync(ENV_FILE, `\n# Made by ./deploy. Lets this computer update the database.\nDEPLOY_TOKEN=${randomBytes(32).toString('hex')}\n`);
+    appendFileSync(ENV_FILE, `\n# Made by ./site/deploy. Lets this computer update the database.\nDEPLOY_TOKEN=${randomBytes(32).toString('hex')}\n`);
     env = parseEnv(readFileSync(ENV_FILE, 'utf8'));
   }
   const missing = ['SITE_URL', 'FTP_HOST', 'FTP_USER', 'FTP_PASSWORD', 'FTP_DIR', 'DB_HOST', 'DB_NAME', 'DB_USER', 'DB_PASSWORD', 'SMTP_HOST', 'SMTP_USER', 'SMTP_PASSWORD'].filter((key) => !env[key]);
@@ -103,6 +102,21 @@ function filesIn(dir: string): string[] {
     .sort();
 }
 
+function configCode(s: Settings) {
+  const config = {
+    site_url: s.siteUrl,
+    db: s.db,
+    smtp: s.smtp,
+    mail_from: s.mailFrom,
+    notify_email: s.notifyEmail,
+    cancellation_hours: s.cancellationHours,
+    horizon_days: s.horizonDays,
+    deploy_token_hash: sha(s.token),
+  };
+  const code = (id: string) => `<?php\n// Written by ./site/deploy. Change .env.deploy instead.\nreturn ${php({ build: id, ...config })};\n`;
+  return { config, code };
+}
+
 /** Puts the finished website in .deploy/ and returns a hash of every file. */
 function build(s: Settings): { files: Manifest; id: string } {
   execFileSync('npm', ['run', '--silent', 'build'], { stdio: 'inherit' });
@@ -118,18 +132,9 @@ function build(s: Settings): { files: Manifest; id: string } {
   const files: Manifest = {};
   for (const file of filesIn(STAGE)) files[file] = sha(readFileSync(path.join(STAGE, file)));
 
-  const config = {
-    site_url: s.siteUrl,
-    db: s.db,
-    smtp: s.smtp,
-    mail_from: s.mailFrom,
-    notify_email: s.notifyEmail,
-    cancellation_hours: s.cancellationHours,
-    horizon_days: s.horizonDays,
-    deploy_token_hash: sha(s.token),
-  };
+  const { config, code: withId } = configCode(s);
   const id = sha(JSON.stringify([files, config])).slice(0, 12);
-  const code = `<?php\n// Written by ./deploy. Change .env.deploy instead.\nreturn ${php({ build: id, ...config })};\n`;
+  const code = withId(id);
   writeFileSync(path.join(STAGE, CONFIG), code, { mode: 0o600 });
   files[CONFIG] = sha(code);
   return { files, id };
@@ -188,7 +193,7 @@ async function upload(s: Settings, files: string[]) {
 /** The first time, everything already in the folder is copied to this computer before it is touched. */
 async function takeOver(s: Settings, yes: boolean) {
   const target = path.join(BACKUPS, `old-site-${stamp()}`);
-  step(`${s.ftp.dir} already has a website that ./deploy did not put there`);
+  step(`${s.ftp.dir} already has a website that ./site/deploy did not put there`);
   mkdirSync(target, { recursive: true, mode: 0o700 });
   await withFtp(s, (ftp) => ftp.downloadToDir(target, s.ftp.dir));
   say(`  Saved a copy of its ${filesIn(target).length} files in ${target}`);
@@ -230,7 +235,7 @@ async function waitForBuild(s: Settings, id: string): Promise<Status> {
     try {
       const now = await status(s);
       if (now.build === id) return now;
-      problem = new DeployError('The server still runs the previous version. Wait a minute and run ./deploy again.');
+      problem = new DeployError('The server still runs the previous version. Wait a minute and run ./site/deploy again.');
     } catch (error) {
       if (!(error instanceof DeployError) || error instanceof FinalError) throw error;
       problem = error;
@@ -256,6 +261,122 @@ async function backup(s: Settings) {
   say(`  Saved ${file}`);
   const old = readdirSync(BACKUPS).filter((name) => /^database-.*\.sql\.gz$/.test(name)).sort().slice(0, -KEEP_BACKUPS);
   for (const name of old) rmSync(path.join(BACKUPS, name));
+}
+
+// ---------- Check ----------
+
+/**
+ * Tests everything from the server itself, without touching the site: a small PHP file goes
+ * into a new folder with a random name, answers once, and is deleted again.
+ */
+async function check(s: Settings) {
+  step(`Testing ${s.siteUrl}`);
+  const name = `lamano-check-${randomBytes(8).toString('hex')}`;
+  const remote = `${s.ftp.dir}/${name}`;
+  const files: [string, string | Buffer][] = [
+    ['.htaccess', 'RewriteEngine Off\n'],
+    ['config.php', configCode(s).code('check')],
+    ['lib/core.php', readFileSync('api/lib/core.php')],
+    ['lib/mail.php', readFileSync('api/lib/mail.php')],
+    ['checks.php', readFileSync('scripts/server-checks.php')],
+    ['index.php', readFileSync('scripts/server-check.php')],
+  ];
+  let results: { name: string; ok: boolean; text: string }[] | undefined;
+  try {
+    await withFtp(s, async (ftp) => {
+      for (const [file, content] of files) {
+        await ftp.ensureDir(path.posix.join(remote, path.posix.dirname(file)));
+        await ftp.uploadFrom(Readable.from([content]), path.posix.basename(file));
+      }
+    });
+    say(`  ✓ FTP: files can be saved in ${s.ftp.dir}`);
+    const response = await fetch(`${s.siteUrl}/${name}/index.php`, {
+      headers: { 'X-Deploy-Token': s.token },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(90_000),
+    }).catch((error) => {
+      const reason = error.cause?.message ?? error.message;
+      throw new DeployError(`${s.siteUrl} did not answer: ${reason}\nIs HTTPS turned on for this address in the control panel (Website > HTTPS Protection)?`);
+    });
+    if (response.status >= 300 && response.status < 400) {
+      throw new DeployError(`${s.siteUrl} redirects to ${response.headers.get('location')?.replace(`/${name}/index.php`, '')}. Use that address as SITE_URL.`);
+    }
+    const answer = (await response.json().catch(() => ({}))) as { results?: typeof results };
+    if (!answer.results) {
+      throw new DeployError(`${s.siteUrl} answered ${response.status}, but not from ${s.ftp.dir}.\nEither the domain shows another folder, or FTP_DIR is wrong.`);
+    }
+    results = answer.results;
+    say(`  ✓ HTTPS: ${s.siteUrl} shows ${s.ftp.dir}`);
+  } finally {
+    // The test folder holds the settings, so it must never be left behind quietly.
+    await withFtp(s, async (ftp) => {
+      if ((await ftp.list(s.ftp.dir)).some((entry) => entry.name === name)) await ftp.removeDir(remote);
+    }).catch(() => say(`  ! Delete this folder on the server yourself: ${remote}`));
+  }
+  for (const result of results) say(`  ${result.ok ? '✓' : '✗'} ${result.name}: ${result.text}`);
+  if (results.some((result) => !result.ok)) {
+    throw new DeployError('Fix the lines marked ✗ and run ./site/deploy check again. The website was not changed.');
+  }
+}
+
+// ---------- Setup ----------
+
+/** Quotes a value so that parseEnv reads back exactly the same text. */
+function envLine(key: string, value: string): string {
+  for (const quote of ["'", '`', '"']) {
+    const line = `${key}=${quote}${value}${quote}`;
+    if (!value.includes(quote) && parseEnv(line)[key] === value) return line;
+  }
+  throw new DeployError(`${key} has a mix of quote characters that cannot be saved. Choose another password for it.`);
+}
+
+async function setup() {
+  const old: NodeJS.Dict<string> = existsSync(ENV_FILE) ? parseEnv(readFileSync(ENV_FILE, 'utf8')) : {};
+  say('Have the Simply.com control panel open. SIMPLY-GUIDE.md shows where each value is.');
+  say('Press Enter to keep the value in [brackets]. Passwords are not shown.');
+  const next: Record<string, string> = {};
+  const want = async (key: string, label: string, fallback = '', optional = false) => {
+    const current = old[key] || fallback;
+    for (;;) {
+      const answer = (await ask(`  ${label}${current ? ` [${current}]` : ''}: `)) || current;
+      if (answer || optional) return (next[key] = answer);
+    }
+  };
+  const secret = async (key: string, label: string) => {
+    for (;;) {
+      const answer = (await ask(`  ${label}${old[key] ? ' [keep the saved one]' : ''}: `, true)) || old[key];
+      if (answer) return (next[key] = answer);
+    }
+  };
+
+  step('Website');
+  await want('SITE_URL', 'Address', 'https://lamano.dk');
+  step('FTP');
+  await want('FTP_HOST', 'Server', 'ftp.simply.com');
+  await want('FTP_USER', 'Username (usually the domain of the hosting plan)');
+  await secret('FTP_PASSWORD', 'Password');
+  await want('FTP_DIR', 'Folder of the website', '/public_html/lamano');
+  step('MySQL');
+  await want('DB_HOST', 'Server');
+  await want('DB_NAME', 'Database');
+  await want('DB_USER', 'Username');
+  await secret('DB_PASSWORD', 'Password');
+  step('Mail (a mailbox at Simply.com that sends the confirmations)');
+  await want('SMTP_HOST', 'Server', 'websmtp.simply.com');
+  await want('SMTP_USER', 'Mailbox address');
+  await secret('SMTP_PASSWORD', 'Password');
+  await want('NOTIFY_EMAIL', 'Also mail new bookings to (optional)', '', true);
+  step('Booking rules');
+  await want('CANCELLATION_HOURS', 'Customers can cancel until this many hours before', '24');
+  await want('HORIZON_DAYS', 'Customers can book this many days ahead', '60');
+
+  // Settings that setup does not ask about, such as DEPLOY_TOKEN, are kept.
+  const lines = Object.entries({ ...old, ...next }).map(([key, value]) => envLine(key, value ?? ''));
+  writeFileSync(ENV_FILE, `# Written by ./site/deploy setup. Holds passwords: never commit or share it.\n${lines.join('\n')}\n`, { mode: 0o600 });
+  chmodSync(ENV_FILE, 0o600);
+  say('\nSaved in site/.env.deploy');
+  await check(readSettings());
+  say('\n✓ Everything is ready. Next: ./site/deploy --dry-run, then ./site/deploy');
 }
 
 // ---------- Asking ----------
@@ -321,7 +442,7 @@ async function deploy(s: Settings, options: { dryRun: boolean; filesOnly: boolea
   if (edited.length) {
     throw new DeployError(`Already used on the server and must not be edited or removed: ${edited.join(', ')}\nAdd a new numbered file in api/migrations instead.`);
   }
-  if (options.dbOnly && !manifest) throw new DeployError('Run a full ./deploy once before using --db-only.');
+  if (options.dbOnly && !manifest) throw new DeployError('Run a full ./site/deploy once before using --db-only.');
 
   const changed = Object.keys(files).filter((file) => files[file] !== old[file]);
   const removed = Object.keys(old).filter((file) => !(file in files));
@@ -356,6 +477,8 @@ async function deploy(s: Settings, options: { dryRun: boolean; filesOnly: boolea
     return;
   }
 
+  // Before the first deploy, find wrong logins while the old site is still untouched.
+  if (!manifest) await check(s);
   if (!manifest && hasFiles) await takeOver(s, options.yes);
 
   // The old front page stays up until the API and database behind the new one are ready.
@@ -393,7 +516,7 @@ async function deploy(s: Settings, options: { dryRun: boolean; filesOnly: boolea
   step('Checking the site');
   await checkSite(s, id);
   say(`\n✓ ${s.siteUrl} is live (build ${id})`);
-  if (!manifest) say('Create the first admin login with: ./deploy admin EMAIL');
+  if (!manifest) say('Create the first admin login with: ./site/deploy admin EMAIL');
 }
 
 async function migrate(s: Settings) {
@@ -425,6 +548,11 @@ async function main() {
   const [command, email] = positionals;
   if (command === undefined) {
     return deploy(readSettings(), { dryRun: values['dry-run'], filesOnly: values['files-only'], dbOnly: values['db-only'], yes: values.yes });
+  }
+  if (command === 'setup') return setup();
+  if (command === 'check') {
+    await check(readSettings());
+    return say('\n✓ Everything is ready');
   }
   if (command === 'backup') return backup(readSettings());
   if (command === 'admin' && email) return createAdmin(readSettings(), email);

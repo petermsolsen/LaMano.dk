@@ -1,5 +1,5 @@
 <?php
-// For local development: copy to config.php. ./deploy writes the server's copy itself.
+// For local development: copy to config.php. ./site/deploy writes the server's copy itself.
 return [
     'site_url' => 'http://localhost:5173',
     'build' => 'dev',

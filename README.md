@@ -4,20 +4,16 @@ Website with online booking for La Mano massage: React, TypeScript and Vite in f
 
 ## Deploy
 
+First time? Follow [SIMPLY-GUIDE.md](SIMPLY-GUIDE.md). After that, every update is:
+
 ```sh
 ./site/deploy
 ```
 
-The first run creates `site/.env.deploy`. Fill it in with the FTP, MySQL and mail details from the Simply.com control panel, and run it again. Then create your own login:
-
-```sh
-./site/deploy admin you@example.com
-```
-
-Log in on the site and add a therapist, opening hours and treatments under **Admin**. Nobody can book before those exist.
-
 | Command | What it does |
 | --- | --- |
+| `./site/deploy setup` | Ask for the Simply.com logins, save them and test them |
+| `./site/deploy check` | Test the logins, PHP, MySQL and mail on the server |
 | `./site/deploy` | Build, back up the database, upload changed files, update the database, check the site |
 | `./site/deploy --dry-run` | Show what would happen and change nothing |
 | `./site/deploy --files-only` | Leave the database alone |
