@@ -51,6 +51,12 @@ const stamp = () => new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
 
 // ---------- Settings ----------
 
+/** The folder with one slash in front, or '' if it is not a folder below the top. */
+function websiteFolder(value: string): string {
+  const dir = `/${value.replace(/^\/+|\/+$/g, '')}`;
+  return dir === '/' || dir.split('/').includes('..') ? '' : dir;
+}
+
 function readSettings() {
   if (!existsSync(ENV_FILE)) throw new DeployError('Run ./site/deploy setup first. It asks for the Simply.com logins.');
   let env = parseEnv(readFileSync(ENV_FILE, 'utf8'));
@@ -71,8 +77,8 @@ function readSettings() {
   if (url.protocol !== 'https:' && url.hostname !== 'localhost') {
     throw new DeployError('SITE_URL must start with https://, because passwords and customer data are sent to it.');
   }
-  const dir = `/${get('FTP_DIR').replace(/^\/+|\/+$/g, '')}`;
-  if (dir === '/' || dir.split('/').includes('..')) throw new DeployError('FTP_DIR must be the folder of the website, such as /public_html/lamano.');
+  const dir = websiteFolder(get('FTP_DIR'));
+  if (!dir) throw new DeployError('FTP_DIR must be the folder of the website, such as /public_html/lamano.');
   return {
     siteUrl: url.origin,
     token: get('DEPLOY_TOKEN'),
@@ -265,6 +271,34 @@ async function backup(s: Settings) {
 
 // ---------- Check ----------
 
+async function visit(s: Settings, address: string, headers: Record<string, string> = {}) {
+  const response = await fetch(s.siteUrl + address, { headers, redirect: 'manual', signal: AbortSignal.timeout(90_000) }).catch((error) => {
+    const reason = error.cause?.message ?? error.message;
+    throw new DeployError(`${s.siteUrl} did not answer: ${reason}\nIs HTTPS turned on for this address in the control panel (Website > HTTPS Protection)?`);
+  });
+  return { status: response.status, location: response.headers.get('location'), text: await response.text() };
+}
+
+/** Finds out which folder the domain really shows, by looking for a plain text file. */
+async function findFolder(s: Settings, name: string) {
+  let first = await visit(s, `/${name}/probe.txt`);
+  for (let i = 0; i < 5 && first.text !== name && !first.location; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    first = await visit(s, `/${name}/probe.txt`);
+  }
+  if (first.text === name) return;
+  if (first.location) {
+    throw new DeployError(`${s.siteUrl} redirects to ${first.location.replace(`/${name}/probe.txt`, '')}. Use that address as SITE_URL.`);
+  }
+  const parts = s.ftp.dir.split('/').filter(Boolean);
+  for (let i = parts.length - 1; i > 0; i--) {
+    if ((await visit(s, `/${parts.slice(i).join('/')}/${name}/probe.txt`)).text === name) {
+      throw new DeployError(`${s.siteUrl} shows /${parts.slice(0, i).join('/')}, not ${s.ftp.dir}.\nIn the control panel, connect the domain to the folder ${s.ftp.dir}.`);
+    }
+  }
+  throw new DeployError(`${s.siteUrl} answered ${first.status} for a test file in ${s.ftp.dir}.\nThe domain shows a folder outside it, or a change in the control panel is not active yet.`);
+}
+
 /**
  * Tests everything from the server itself, without touching the site: a small PHP file goes
  * into a new folder with a random name, answers once, and is deleted again.
@@ -275,6 +309,7 @@ async function check(s: Settings) {
   const remote = `${s.ftp.dir}/${name}`;
   const files: [string, string | Buffer][] = [
     ['.htaccess', 'RewriteEngine Off\n'],
+    ['probe.txt', name],
     ['config.php', configCode(s).code('check')],
     ['lib/core.php', readFileSync('api/lib/core.php')],
     ['lib/mail.php', readFileSync('api/lib/mail.php')],
@@ -290,23 +325,18 @@ async function check(s: Settings) {
       }
     });
     say(`  ✓ FTP: files can be saved in ${s.ftp.dir}`);
-    const response = await fetch(`${s.siteUrl}/${name}/index.php`, {
-      headers: { 'X-Deploy-Token': s.token },
-      redirect: 'manual',
-      signal: AbortSignal.timeout(90_000),
-    }).catch((error) => {
-      const reason = error.cause?.message ?? error.message;
-      throw new DeployError(`${s.siteUrl} did not answer: ${reason}\nIs HTTPS turned on for this address in the control panel (Website > HTTPS Protection)?`);
-    });
-    if (response.status >= 300 && response.status < 400) {
-      throw new DeployError(`${s.siteUrl} redirects to ${response.headers.get('location')?.replace(`/${name}/index.php`, '')}. Use that address as SITE_URL.`);
-    }
-    const answer = (await response.json().catch(() => ({}))) as { results?: typeof results };
-    if (!answer.results) {
-      throw new DeployError(`${s.siteUrl} answered ${response.status}, but not from ${s.ftp.dir}.\nEither the domain shows another folder, or FTP_DIR is wrong.`);
-    }
-    results = answer.results;
+    await findFolder(s, name);
     say(`  ✓ HTTPS: ${s.siteUrl} shows ${s.ftp.dir}`);
+    const { status, text } = await visit(s, `/${name}/index.php`, { 'X-Deploy-Token': s.token });
+    try {
+      results = JSON.parse(text).results;
+    } catch {
+      // Handled below: the server sent something else than our JSON.
+    }
+    if (!results) {
+      const shown = text.replace(/<(style|script)[^]*?<\/\1>|<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
+      throw new DeployError(`Files in the folder are shown, but PHP did not run. ${s.siteUrl} answered ${status}: ${shown || '(empty)'}`);
+    }
   } finally {
     // The test folder holds the settings, so it must never be left behind quietly.
     await withFtp(s, async (ftp) => {
@@ -355,7 +385,10 @@ async function setup() {
   await want('FTP_HOST', 'Server', 'ftp.simply.com');
   await want('FTP_USER', 'Username (usually the domain of the hosting plan)');
   await secret('FTP_PASSWORD', 'Password');
-  await want('FTP_DIR', 'Folder of the website', '/public_html/lamano');
+  if (old.FTP_DIR && !websiteFolder(old.FTP_DIR)) delete old.FTP_DIR;
+  while (!websiteFolder(await want('FTP_DIR', 'Folder of the website', '/public_html/lamano'))) {
+    say('  That is the top of the hosting plan. Give the folder of the website.');
+  }
   step('MySQL');
   await want('DB_HOST', 'Server');
   await want('DB_NAME', 'Database');

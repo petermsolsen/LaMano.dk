@@ -99,7 +99,9 @@ The database is backed up to `~/LaMano-backups` first. The backups hold customer
 | `FTP: 530 …` | Wrong FTP username or password. Run `./site/deploy setup`. |
 | `did not answer: …certificate…` | HTTPS is not ready for the address. See step 2. A new certificate can take a little while. |
 | `redirects to https://www…` | Run `setup` and enter that address as the website address. |
-| `answered …, but not from /public_html/…` | The domain shows another folder. Correct the folder in `setup`, or where the domain points in the control panel. |
+| `shows /public_html, not /public_html/lamano` | Connect the domain to the `lamano` folder in the control panel. |
+| `answered … for a test file` | The domain shows another folder, or a recent change in the control panel is not active yet. |
+| `PHP did not run` | The text after it is the server's own message. |
 | `✗ PHP: … is too old` | Choose a newer version. See step 2. |
 | `✗ MySQL: … Access denied` | Wrong database username or password. |
 | `002_….sql stopped at statement …` | The old version is still running. Statements before that one have already run. Undo them in phpMyAdmin (mysql.simply.com) or remove them from the file, then deploy again. |
